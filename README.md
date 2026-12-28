@@ -26,11 +26,13 @@ format is byte-for-byte compatible with the other SofaBuffers language ports.
 
 ### Requirements
 
-.NET SDK 10.0. Every project in the solution multi-targets `net9.0` and
+.NET SDK 10.0. Every project in the solution multi-targets `net8.0` and
 `net10.0`, and `dotnet restore` resolves *all* of a solution's target frameworks
 regardless of which one you build, so the newest SDK is the minimum for either
-leg; the `net9.0` leg additionally needs the .NET 9 runtime installed. Consuming
-the published package needs only .NET 9 or later.
+leg; the `net8.0` leg additionally needs the .NET 8 runtime installed. Consuming
+the published package needs only .NET 8 or later; .NET 8 and 9 use the `net8.0`
+build. Microsoft ended support for both in November 2026, so prefer .NET 10 or
+later where you have the choice.
 
 ### Dependencies
 
@@ -537,8 +539,8 @@ dotnet test  SofaBuffers.sln                # run the xUnit suite
 ./coverage.sh                               # coverlet: Cobertura + terminal summary
 ```
 
-Requires the .NET SDK 10 and the .NET 9 runtime (see [Requirements](#requirements)).
-All three commands cover both target frameworks; append `-f net9.0` / `-f net10.0`
+Requires the .NET SDK 10 and the .NET 8 runtime (see [Requirements](#requirements)).
+All three commands cover both target frameworks; append `-f net8.0` / `-f net10.0`
 to `build` or `test` to narrow a run to one of them, and `-c Debug` / `-c Release`
 to pick a configuration. CI crosses the two axes and runs all four legs. The
 `.devcontainer/` builds a ready-to-use image with the SDKs and tooling

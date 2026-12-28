@@ -43,20 +43,20 @@ jobs:
       # the Release JIT's optimizations — and it is the only leg that compiles
       # `#if DEBUG` code and `Debug.Assert` arguments at all.
       matrix:
-        tfm: [net9.0, net10.0]
+        tfm: [net8.0, net10.0]
         configuration: [Debug, Release]
     steps:
       - uses: actions/checkout@v7
 
       # Both SDKs are installed in every leg even though each leg builds a
       # single TFM: `dotnet restore` always resolves *all* TargetFrameworks in
-      # the solution, so a net9.0-only SDK could not restore the net10.0 leg.
+      # the solution, so a net8.0-only SDK could not restore the net10.0 leg.
       # `-f` then narrows build and test to this job's framework.
       - name: Set up .NET
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
-            9.0.x
+            8.0.x
             10.0.x
 
       # `setup-dotnet`'s built-in `cache: true` needs a lock file, and turning
@@ -92,7 +92,7 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
-            9.0.x
+            8.0.x
             10.0.x
             latest
 
@@ -123,7 +123,7 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
-            9.0.x
+            8.0.x
             10.0.x
 
       # Same package cache as the build-and-test legs (see the note there).

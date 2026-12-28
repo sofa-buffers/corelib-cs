@@ -60,7 +60,7 @@ public class WorkflowSdkCoverageTests
     };
 
     /// <summary>
-    /// Every framework the solution targets, e.g. <c>net9.0</c>, <c>net10.0</c> —
+    /// Every framework the solution targets, e.g. <c>net8.0</c>, <c>net10.0</c> —
     /// the union over the projects, because a restore of the solution resolves all
     /// of them.
     /// </summary>
