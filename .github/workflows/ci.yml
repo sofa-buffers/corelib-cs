@@ -1,6 +1,10 @@
 name: CI
 
 on:
+  # A new compiler, runtime or runner image can break this library without a
+  # commit here, so the whole pipeline also runs every Monday.
+  schedule:
+    - cron: "50 2 * * 1"
   push:
     branches: [main]
   pull_request:
@@ -75,6 +79,26 @@ jobs:
 
       - name: Test
         run: dotnet test SofaBuffers.sln --no-build -c ${{ matrix.configuration }} -f ${{ matrix.tfm }} --verbosity normal
+
+  # A user's application may run on a newer .NET than any this library targets.
+  newest-runtime:
+    name: Test (newest .NET)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: latest
+
+      - name: Test the net10.0 build on it
+        env:
+          DOTNET_ROLL_FORWARD: LatestMajor
+        run: |
+          dotnet --list-runtimes
+          dotnet test tests/SofaBuffers.Tests/SofaBuffers.Tests.csproj -c Release -f net10.0
 
   coverage:
     name: Coverage
