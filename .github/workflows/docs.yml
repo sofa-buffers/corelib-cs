@@ -21,7 +21,7 @@ env:
 
 jobs:
   build-docs:
-    name: Build documentation
+    name: Build
     runs-on: ubuntu-latest
     # A wedged step has to fail fast and say which job it was: the account gets
     # 20 concurrent Actions slots, and a job stuck on GitHub's 360-minute
@@ -62,7 +62,7 @@ jobs:
           path: docs/_site
 
   deploy:
-    name: Deploy to GitHub Pages
+    name: Deploy
     needs: build-docs
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest

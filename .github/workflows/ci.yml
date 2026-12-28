@@ -25,7 +25,7 @@ env:
 
 jobs:
   build-test:
-    name: Build & test (${{ matrix.tfm }}, ${{ matrix.configuration }})
+    name: Test (${{ matrix.tfm }}, ${{ matrix.configuration }})
     runs-on: ubuntu-latest
     # A wedged step has to fail fast and say which job it was: the account gets
     # 20 concurrent Actions slots, and a job stuck on GitHub's 360-minute
@@ -83,7 +83,7 @@ jobs:
   # An application may run on a .NET this library has no target for; it then uses
   # the next lower one. The matrix above covers 8 and 10 directly.
   newer-runtime:
-    name: Test (${{ matrix.tfm }} build on .NET ${{ matrix.runtime }})
+    name: Test (${{ matrix.tfm }} on .NET ${{ matrix.runtime }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
