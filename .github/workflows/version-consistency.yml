@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   check-versions:
-    name: Check version
+    name: Check versions
     runs-on: ubuntu-latest
     # A checkout and one grep; see the note in ci.yml on why every job carries
     # a bound at all. Ten minutes is the floor used across this repo.
