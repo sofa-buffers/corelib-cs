@@ -80,11 +80,21 @@ jobs:
       - name: Test
         run: dotnet test SofaBuffers.sln --no-build -c ${{ matrix.configuration }} -f ${{ matrix.tfm }} --verbosity normal
 
-  # A user's application may run on a newer .NET than any this library targets.
-  newest-runtime:
-    name: Test (newest .NET)
+  # An application may run on a .NET this library has no target for; it then uses
+  # the next lower one. The matrix above covers 8 and 10 directly.
+  newer-runtime:
+    name: Test (${{ matrix.tfm }} build on .NET ${{ matrix.runtime }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { tfm: net8.0, own: '8', runtime: '9' }
+          - { tfm: net10.0, own: '10', runtime: newest }
+    env:
+      # Apart from the .NET versions the runner image brings along.
+      DOTNET_INSTALL_DIR: ${{ github.workspace }}/.dotnet
     steps:
       - uses: actions/checkout@v7
 
@@ -93,15 +103,17 @@ jobs:
         with:
           dotnet-version: |
             8.0.x
+            9.0.x
             10.0.x
-            latest
+            ${{ matrix.runtime == 'newest' && 'latest' || '' }}
 
-      - name: Test the net10.0 build on it
+      - name: Test without the target's own runtime
         env:
-          DOTNET_ROLL_FORWARD: LatestMajor
+          DOTNET_ROLL_FORWARD: Major # the next higher one that is installed
         run: |
+          rm -r "$DOTNET_INSTALL_DIR"/shared/Microsoft.NETCore.App/${{ matrix.own }}.*
           dotnet --list-runtimes
-          dotnet test tests/SofaBuffers.Tests/SofaBuffers.Tests.csproj -c Release -f net10.0
+          dotnet test tests/SofaBuffers.Tests/SofaBuffers.Tests.csproj -c Release -f ${{ matrix.tfm }}
 
   coverage:
     name: Coverage
