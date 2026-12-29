@@ -102,6 +102,12 @@ allows (CORELIB_PLAN §4.6): `subtype` must be one of the four defined tags —
 bytes. Anything else is refused with `SofabException(SofabError.Argument)` before
 a byte is written.
 
+A NaN has one encoding (CORELIB_PLAN §4.6): every float writer, `WriteFixlen` and
+the array writers included, writes any NaN as `0x7FC00000` / `0x7FF8000000000000`,
+whatever its sign or payload. `float.NaN` and `double.NaN` have the sign bit set and
+are normalized too. Every other value, `-0.0` and the infinities included, keeps
+its exact bits. The decoder accepts every NaN pattern and hands it over as a NaN.
+
 `WriteString` takes a C# `string`, a Unicode type, and transcodes it to UTF-8 on
 the way out — `WriteBlob` is the call for arbitrary bytes (MESSAGE_SPEC §8). A
 value with no valid UTF-8 encoding, i.e. one carrying an unpaired surrogate, is

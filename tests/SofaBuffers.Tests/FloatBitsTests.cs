@@ -3,9 +3,9 @@
  * bit pattern, never by `==` (generator#636).
  *
  * The generated encoder omits a field iff it equals its default (MESSAGE_SPEC §2)
- * and floats round-trip bit for bit (CORELIB_PLAN §4.6), so [-0.0, 1.5] must NOT
- * equal the default [0.0, 1.5]. Enumerable.SequenceEqual, which generated code
- * used before, says they are equal and drops the -0.0 element.
+ * and every float but a NaN round-trips bit for bit (CORELIB_PLAN §4.6), so
+ * [-0.0, 1.5] must NOT equal the default [0.0, 1.5]. Enumerable.SequenceEqual,
+ * which generated code used before, says they are equal and drops the -0.0 element.
  *
  * SPDX-License-Identifier: MIT
  */

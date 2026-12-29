@@ -16,9 +16,9 @@ namespace sofab;
 /// </summary>
 /// <remarks>
 /// A field is omitted from the wire iff it equals its default (MESSAGE_SPEC §2),
-/// and floats round-trip bit for bit (CORELIB_PLAN §4.6). "Equals" is therefore a
-/// comparison of IEEE-754 <b>bit patterns</b>, not the IEEE <c>==</c> that
-/// <see cref="System.Linq.Enumerable.SequenceEqual{T}(System.Collections.Generic.IEnumerable{T}, System.Collections.Generic.IEnumerable{T})"/>
+/// and every float but a NaN round-trips bit for bit (CORELIB_PLAN §4.6). "Equals"
+/// is therefore a comparison of IEEE-754 <b>bit patterns</b>, not the IEEE <c>==</c>
+/// that <see cref="System.Linq.Enumerable.SequenceEqual{T}(System.Collections.Generic.IEnumerable{T}, System.Collections.Generic.IEnumerable{T})"/>
 /// performs: under <c>==</c>, <c>-0.0</c> equals <c>+0.0</c> (so a <c>-0.0</c>
 /// element would be dropped as a default) and a NaN equals nothing, itself
 /// included. Here <c>+0.0</c> and <c>-0.0</c> differ, and a NaN equals another NaN
