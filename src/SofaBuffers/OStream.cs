@@ -693,6 +693,8 @@ public sealed class OStream
     /// Write a fixed-length field: the id header, a <c>(len &lt;&lt; 3) | subtype</c>
     /// length header, then <paramref name="length"/> raw bytes from
     /// <paramref name="data"/> (already in wire / little-endian order for floats).
+    /// A float payload that is a NaN is written as the canonical NaN, as by
+    /// <see cref="WriteFp32"/> / <see cref="WriteFp64"/>.
     /// </summary>
     /// <param name="id">field id</param>
     /// <param name="data">payload bytes (may be <c>null</c> only if <paramref name="length"/> is 0)</param>
@@ -728,10 +730,10 @@ public sealed class OStream
         {
             throw new SofabException(SofabError.Argument, "fixlen subtype " + (int)subtype);
         }
-        if ((subtype == FixlenType.Fp32 && length != 4) || (subtype == FixlenType.Fp64 && length != 8))
+        if (subtype <= FixlenType.Fp64)
         {
-            throw new SofabException(
-                SofabError.Argument, "fixlen length " + length + " for " + subtype);
+            WriteFixlenFloat(id, data, from, length, subtype);
+            return;
         }
         if (subtype == FixlenType.String && length > 0 &&
             !System.Text.Unicode.Utf8.IsValid(new ReadOnlySpan<byte>(data, from, length)))
@@ -780,12 +782,38 @@ public sealed class OStream
         PushRaw(data, from, length);
     }
 
-    /// <summary>Write a 32-bit float field.</summary>
+    /// <summary>
+    /// The float half of <see cref="WriteFixlen"/>: a payload handed over as bytes takes
+    /// the same way as a value, because that is where a NaN becomes the canonical one.
+    /// </summary>
+    private void WriteFixlenFloat(int id, byte[] data, int from, int length, FixlenType subtype)
+    {
+        bool single = subtype == FixlenType.Fp32;
+        if (length != (single ? 4 : 8))
+        {
+            throw new SofabException(
+                SofabError.Argument, "fixlen length " + length + " for " + subtype);
+        }
+        var payload = new ReadOnlySpan<byte>(data, from, length);
+        if (single)
+        {
+            WriteFp32(id, BinaryPrimitives.ReadSingleLittleEndian(payload));
+        }
+        else
+        {
+            WriteFp64(id, BinaryPrimitives.ReadDoubleLittleEndian(payload));
+        }
+    }
+
+    /// <summary>
+    /// Write a 32-bit float field. Every NaN is written as the canonical NaN
+    /// <c>0x7FC00000</c> (CORELIB_PLAN §4.6); every other value keeps its exact bits.
+    /// </summary>
     /// <param name="id">field id</param>
     /// <param name="value">value</param>
     public void WriteFp32(int id, float value)
     {
-        int bits = BitConverter.SingleToInt32Bits(value);
+        int bits = CanonicalNan.Bits(value);
         if (id < 0)
         {
             ThrowBadId(id);
@@ -852,12 +880,15 @@ public sealed class OStream
         }
     }
 
-    /// <summary>Write a 64-bit float field.</summary>
+    /// <summary>
+    /// Write a 64-bit float field. Every NaN is written as the canonical NaN
+    /// <c>0x7FF8000000000000</c> (CORELIB_PLAN §4.6); every other value keeps its exact bits.
+    /// </summary>
     /// <param name="id">field id</param>
     /// <param name="value">value</param>
     public void WriteFp64(int id, double value)
     {
-        long bits = BitConverter.DoubleToInt64Bits(value);
+        long bits = CanonicalNan.Bits(value);
         if (id < 0)
         {
             ThrowBadId(id);
@@ -1245,6 +1276,53 @@ public sealed class OStream
         }
         WriteVarint(header);
         WriteVarint((uint)count);
+    }
+
+    /// <summary>
+    /// <see cref="WriteArrayHeader"/> for a float array: field header, element count and
+    /// the <c>fixlen_word</c>, which is a single byte for both widths.
+    /// </summary>
+    private void WriteFloatArrayHeader(int id, int count, byte word)
+    {
+        if (id < 0)
+        {
+            ThrowBadId(id);
+        }
+        if (_nPending != 0)
+        {
+            CommitPending();
+        }
+        ulong header = ((ulong)(uint)id << 3) | T_FIXLENARRAY;
+        int p = _offset;
+        if (_end - p >= (2 * MaxVarintBytes) + 1)
+        {
+            ref byte b = ref MemoryMarshal.GetArrayDataReference(_buffer);
+            if (header < 0x80)
+            {
+                Unsafe.Add(ref b, (nint)(uint)p) = (byte)header;
+                p++;
+            }
+            else
+            {
+                p = WriteVarintAtMulti(ref b, p, header);
+            }
+            ulong countWord = (uint)count;
+            if (countWord < 0x80)
+            {
+                Unsafe.Add(ref b, (nint)(uint)p) = (byte)countWord;
+                p++;
+            }
+            else
+            {
+                p = WriteVarintAtMulti(ref b, p, countWord);
+            }
+            Unsafe.Add(ref b, (nint)(uint)p) = word;
+            _offset = p + 1;
+            return;
+        }
+        WriteVarint(header);
+        WriteVarint((uint)count);
+        WriteVarint(word);
     }
 
     /// <summary>Write an array of unsigned 8-bit integers.</summary>
@@ -1675,71 +1753,83 @@ public sealed class OStream
         _offset = p;
     }
 
-    /// <summary>Write an array of 32-bit floats.</summary>
+    /// <summary>
+    /// Write an array of 32-bit floats. Every NaN element is written as the canonical
+    /// NaN, as by <see cref="WriteFp32"/>; every other element keeps its exact bits.
+    /// </summary>
     /// <param name="id">field id</param>
     /// <param name="data">elements</param>
     public void WriteArrayFp32(int id, float[] data)
     {
-        WriteIdType(id, T_FIXLENARRAY);
-        WriteVarint((uint)data.Length);
         // A fixlen array always carries its fixlen_word, even when empty (§4.8),
         // so an empty fp32 array is distinguishable from an empty fp64 array.
-        WriteVarint((4UL << 3) | (uint)FixlenType.Fp32);
-        int p = _offset;
-        if ((long)(_end - p) >= (long)data.Length * 4)
+        WriteFloatArrayHeader(id, data.Length, (4 << 3) | (byte)FixlenType.Fp32);
+        if ((long)(_end - _offset) >= (long)data.Length * 4)
         {
-            // Room for every element: write the payload with no per-element
-            // capacity check and no per-element span construction.
-            ref byte b = ref MemoryMarshal.GetArrayDataReference(_buffer);
-            foreach (float v in data)
-            {
-                Unsafe.WriteUnaligned(
-                    ref Unsafe.Add(ref b, (nint)(uint)p),
-                    BitConverter.IsLittleEndian
-                        ? BitConverter.SingleToInt32Bits(v)
-                        : BinaryPrimitives.ReverseEndianness(BitConverter.SingleToInt32Bits(v)));
-                p += 4;
-            }
-            _offset = p;
+            // Room for every element: one capacity check for the whole payload.
+            CanonicalNan.Write(
+                ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_buffer), (nint)(uint)_offset), data);
+            _offset += data.Length * 4;
             return;
         }
-        foreach (float v in data)
+        int i = 0;
+        while (i < data.Length)
         {
-            PutLe32(BitConverter.SingleToInt32Bits(v));
+            // The elements that still fit whole go out as one run, then a single one
+            // finds the buffer (almost) full and is split across the flush.
+            int run = Math.Min((_end - _offset) / 4, data.Length - i);
+            if (run > 0)
+            {
+                CanonicalNan.Write(
+                    ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_buffer), (nint)(uint)_offset),
+                    data.AsSpan(i, run));
+                _offset += run * 4;
+                i += run;
+            }
+            else
+            {
+                PutLe32(CanonicalNan.Bits(data[i++]));
+            }
         }
     }
 
-    /// <summary>Write an array of 64-bit floats.</summary>
+    /// <summary>
+    /// Write an array of 64-bit floats. Every NaN element is written as the canonical
+    /// NaN, as by <see cref="WriteFp64"/>; every other element keeps its exact bits.
+    /// </summary>
     /// <param name="id">field id</param>
     /// <param name="data">elements</param>
     public void WriteArrayFp64(int id, double[] data)
     {
-        WriteIdType(id, T_FIXLENARRAY);
-        WriteVarint((uint)data.Length);
         // A fixlen array always carries its fixlen_word, even when empty (§4.8),
         // so an empty fp64 array is distinguishable from an empty fp32 array.
-        WriteVarint((8UL << 3) | (uint)FixlenType.Fp64);
-        int p = _offset;
-        if ((long)(_end - p) >= (long)data.Length * 8)
+        WriteFloatArrayHeader(id, data.Length, (8 << 3) | (byte)FixlenType.Fp64);
+        if ((long)(_end - _offset) >= (long)data.Length * 8)
         {
-            // Room for every element: write the payload with no per-element
-            // capacity check and no per-element span construction.
-            ref byte b = ref MemoryMarshal.GetArrayDataReference(_buffer);
-            foreach (double v in data)
-            {
-                Unsafe.WriteUnaligned(
-                    ref Unsafe.Add(ref b, (nint)(uint)p),
-                    BitConverter.IsLittleEndian
-                        ? BitConverter.DoubleToInt64Bits(v)
-                        : BinaryPrimitives.ReverseEndianness(BitConverter.DoubleToInt64Bits(v)));
-                p += 8;
-            }
-            _offset = p;
+            // Room for every element: one capacity check for the whole payload.
+            CanonicalNan.Write(
+                ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_buffer), (nint)(uint)_offset), data);
+            _offset += data.Length * 8;
             return;
         }
-        foreach (double v in data)
+        int i = 0;
+        while (i < data.Length)
         {
-            PutLe64(BitConverter.DoubleToInt64Bits(v));
+            // The elements that still fit whole go out as one run, then a single one
+            // finds the buffer (almost) full and is split across the flush.
+            int run = Math.Min((_end - _offset) / 8, data.Length - i);
+            if (run > 0)
+            {
+                CanonicalNan.Write(
+                    ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(_buffer), (nint)(uint)_offset),
+                    data.AsSpan(i, run));
+                _offset += run * 8;
+                i += run;
+            }
+            else
+            {
+                PutLe64(CanonicalNan.Bits(data[i++]));
+            }
         }
     }
 
