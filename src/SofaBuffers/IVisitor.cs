@@ -24,7 +24,9 @@ namespace sofab;
 /// chunk size (and even RAM); each chunk reports the field <c>total</c> length
 /// and the byte <c>offset</c> of the chunk within the field. Array elements are
 /// announced once via <see cref="ArrayBegin"/> and then delivered through the
-/// scalar / float callbacks with the same <c>id</c>.
+/// scalar / float callbacks with the same <c>id</c>, or, for a float array, written
+/// into the array the visitor returns from <see cref="Fp32Array"/> /
+/// <see cref="Fp64Array"/>.
 /// </para>
 /// <para>
 /// <b>Header hooks.</b> A field that declares a size is announced on the
@@ -180,6 +182,42 @@ public interface IVisitor
     void ArrayBegin(int id, ArrayKind kind, int count)
     {
     }
+
+    /// <summary>
+    /// Offer to write an <c>fp32</c> array straight into its destination instead
+    /// of calling <see cref="Fp32"/> once per element.
+    /// </summary>
+    /// <remarks>
+    /// Asked once per array, right after <see cref="ArrayBegin"/>, if the array has
+    /// at least one element.
+    /// <para>
+    /// Return an array with room for <paramref name="count"/> elements, and the
+    /// decoder fills its elements 0 to <c>count - 1</c> in wire order and makes no
+    /// further call for this field. It fills them as the payload arrives, over as
+    /// many <c>Feed</c> calls as that takes, so leave the array in place until the
+    /// next field or the end of the message. Return <c>null</c>, the default, and
+    /// each element arrives through <see cref="Fp32"/>.
+    /// </para>
+    /// <para>
+    /// An array that is too short fails the <c>Feed</c> with
+    /// <see cref="SofabError.Argument"/> before an element is written.
+    /// <paramref name="count"/> comes from the wire: check it against the schema
+    /// or a limit of your own before you allocate from it.
+    /// </para>
+    /// </remarks>
+    /// <param name="id">field id</param>
+    /// <param name="count">number of elements</param>
+    /// <returns>the destination, or <c>null</c> to take the elements one by one</returns>
+    float[]? Fp32Array(int id, int count) => null;
+
+    /// <summary>
+    /// Offer to write an <c>fp64</c> array straight into its destination. The same
+    /// rules as for <see cref="Fp32Array"/> apply.
+    /// </summary>
+    /// <param name="id">field id</param>
+    /// <param name="count">number of elements</param>
+    /// <returns>the destination, or <c>null</c> to take the elements one by one</returns>
+    double[]? Fp64Array(int id, int count) => null;
 
     /// <summary>Start of a nested sequence (a new id scope).</summary>
     /// <param name="id">field id of the sequence</param>

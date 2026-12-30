@@ -234,6 +234,14 @@ subtype, total)` for a string / blob / float. That is where a schema `count` or
 `maxlen` bound belongs, so that the verdict cannot depend on where the input was
 chunked (CORELIB_PLAN §5.2).
 
+Array elements arrive one call each, through the callback a scalar of that type
+uses. A float array has a faster way: return the destination from
+`Fp32Array(id, count)` / `Fp64Array(id, count)`, which follow `ArrayBegin`, and the
+decoder copies the payload into it in one go, over as many `Feed` calls as it
+takes, with no call per element. `null`, the default, keeps the element calls; an
+array shorter than `count` is refused with `Argument`. `count` comes from the wire,
+so check it in `ArrayBegin` before you allocate from it.
+
 `String` payloads reach the visitor as raw wire bytes: the decoder transcodes
 nothing and validates nothing, and a field the visitor ignores is skipped without
 ever being looked at (CORELIB_PLAN §6.4). Materializing the C# `string` is the
@@ -522,7 +530,8 @@ of the bytes stays with the caller.
   first. That holds on the one-shot `Feed(data, visitor)` exactly as on a chunked
   one; there is no value you may read after the call that delivered it, and no
   payload position to index later. Scalars and floats are passed by value (no
-  boxing).
+  boxing). An array you return from `Fp32Array` / `Fp64Array` is written to until the
+  last element has arrived; the decoder drops its reference then.
 - **No wire value decides an allocation in the codec.** Nothing a peer can send
   makes `OStream` or `IStream` take memory: their state is fixed-size and is sized
   when they are constructed, and after that neither `Write*`, `Feed` nor `Flush`

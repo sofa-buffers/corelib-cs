@@ -137,6 +137,11 @@ public sealed class IStream
     // The array's element count, kept across the fixlen_word so the deferred
     // ArrayBegin can still report it (_arrayRemaining is decremented per element).
     private int _arrayCount;
+    // The destination a visitor gave for the float array being read, a float[] or
+    // a double[] with room for _arrayCount elements; null while the elements go
+    // through the Fp32 / Fp64 callbacks. Only an array split across a Feed
+    // boundary needs it here.
+    private Array? _floatDst;
 
     // fixlen context
     private FixlenType _fixlenType = FixlenType.Fp32;
@@ -168,6 +173,10 @@ public sealed class IStream
 
     /// <summary>The 7-bit payload of each of eight packed varint bytes.</summary>
     private const ulong PayloadBits = 0x7F7F_7F7F_7F7F_7F7FUL;
+
+    // The fixlen_word of every valid fp32 and fp64 value: byte length and subtype.
+    private const byte Fp32Word = (4 << 3) | (byte)FixlenType.Fp32;
+    private const byte Fp64Word = (8 << 3) | (byte)FixlenType.Fp64;
 
     // sequence nesting depth (for balanced start/end validation)
     private ulong _depth;
@@ -308,6 +317,17 @@ public sealed class IStream
                     // consumed == 0: the field is not fully present in this chunk.
                     // Fall through to the byte machine, which accumulates the
                     // partial header/value and resumes on the next Feed.
+                }
+                else if (_state == State.FixlenVal && _inArray && _accLen == 0)
+                {
+                    // Between two elements of a float array that began in an
+                    // earlier chunk: read every whole element at hand in one go.
+                    int consumed = ResumeFloatArray(data, i, endExclusive, visitor);
+                    if (consumed > 0)
+                    {
+                        i += consumed;
+                        continue;
+                    }
                 }
 
                 Step(data[i] & 0xFF, visitor);
@@ -485,6 +505,25 @@ public sealed class IStream
                 return p + m - start;
             }
             case T_FIXLEN:
+                if (end - p > 8)
+                {
+                    // A float with a one-byte fixlen_word and its payload at hand,
+                    // read here because the call below costs more than the field.
+                    // FastFixlen reads every other float, and rejects what is none.
+                    ref byte word = ref Unsafe.Add(ref origin, (nint)(uint)p);
+                    if (word == Fp32Word)
+                    {
+                        visitor.FixlenBegin(id, FixlenType.Fp32, 4);
+                        visitor.Fp32(id, BitConverter.Int32BitsToSingle(ReadInt32Le(data, p + 1)));
+                        return p + 5 - start;
+                    }
+                    if (word == Fp64Word)
+                    {
+                        visitor.FixlenBegin(id, FixlenType.Fp64, 8);
+                        visitor.Fp64(id, BitConverter.Int64BitsToDouble(ReadInt64Le(data, p + 1)));
+                        return p + 9 - start;
+                    }
+                }
                 return FastFixlen(data, start, p, end, id, visitor);
             case T_VARINTARRAY_UNSIGNED:
                 return FastVarintArray(data, start, p, end, id, ArrayKind.Unsigned, signed: false, visitor);
@@ -864,37 +903,136 @@ public sealed class IStream
         // array still gets exactly this one call, with the correct kind.
         visitor.ArrayBegin(id, kind, remaining);
 
-        while (remaining > 0)
+        if (remaining == 0)
         {
-            if (end - p < need)
+            return p - start;
+        }
+
+        Array? dst = FloatDestination(visitor, id, kind, remaining);
+        int whole = Math.Min(remaining, (end - p) / need);
+        if (dst != null)
+        {
+            CopyFloats(data, p, dst, 0, whole, need);
+        }
+        else
+        {
+            DeliverFloats(data, p, whole, id, kind, visitor);
+        }
+        p += whole * need;
+        if (whole < remaining)
+        {
+            // Payload split across the Feed boundary: resume with the next
+            // element in the byte machine's FixlenVal state.
+            _id = id;
+            _inArray = true;
+            _arrayFixlen = false; // the word is behind us; the hook has fired
+            _arrayKind = kind;
+            _arrayCount = remaining;
+            _arrayRemaining = remaining - whole;
+            _floatDst = dst;
+            _fixlenType = subtype;
+            _fixlenTotal = need;
+            _fixlenRemaining = need;
+            _accLen = 0;
+            _accBits = 0;
+            _state = State.FixlenVal;
+        }
+        return p - start;
+    }
+
+    /// <summary>
+    /// Read the whole elements at hand of a float array that an earlier chunk
+    /// began, starting between two elements.
+    /// </summary>
+    /// <returns>the bytes consumed, <c>0</c> when not even one element is whole</returns>
+    private int ResumeFloatArray(byte[] data, int p, int end, IVisitor visitor)
+    {
+        int whole = Math.Min(_arrayRemaining, (end - p) / _fixlenTotal);
+        if (whole == 0)
+        {
+            return 0;
+        }
+        if (_floatDst != null)
+        {
+            CopyFloats(data, p, _floatDst, _arrayCount - _arrayRemaining, whole, _fixlenTotal);
+        }
+        else
+        {
+            DeliverFloats(data, p, whole, _id, _arrayKind, visitor);
+        }
+        _arrayRemaining -= whole;
+        if (_arrayRemaining == 0)
+        {
+            EndFloatArray();
+        }
+        return whole * _fixlenTotal;
+    }
+
+    /// <summary>The last element of a float array is read: back to idle.</summary>
+    private void EndFloatArray()
+    {
+        _floatDst = null;
+        _inArray = false;
+        _state = State.Idle;
+    }
+
+    /// <summary>
+    /// Ask the visitor for the destination of a float array and check that all
+    /// <paramref name="count"/> elements fit. <c>null</c>: it takes them one by one.
+    /// </summary>
+    private static Array? FloatDestination(IVisitor visitor, int id, ArrayKind kind, int count)
+    {
+        Array? dst = kind == ArrayKind.Fp32 ? visitor.Fp32Array(id, count) : visitor.Fp64Array(id, count);
+        if (dst != null && dst.Length < count)
+        {
+            throw new SofabException(
+                SofabError.Argument, "array destination of " + dst.Length + " for " + count + " elements");
+        }
+        return dst;
+    }
+
+    /// <summary>
+    /// Copy <paramref name="n"/> elements of <paramref name="width"/> bytes from
+    /// <paramref name="p"/> on into <paramref name="dst"/>, starting at its element
+    /// <paramref name="at"/>. The caller has checked both ranges.
+    /// </summary>
+    private static void CopyFloats(byte[] data, int p, Array dst, int at, int n, int width)
+    {
+        Span<byte> to = MemoryMarshal.CreateSpan(
+            ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(dst), (nint)at * width), n * width);
+        data.AsSpan(p, n * width).CopyTo(to);
+        if (!BitConverter.IsLittleEndian)
+        {
+            if (width == 4)
             {
-                // Payload split across the Feed boundary: resume reading this
-                // element in the byte machine's FixlenVal state.
-                _id = id;
-                _inArray = true;
-                _arrayFixlen = false; // the word is behind us; the hook has fired
-                _arrayKind = kind;
-                _arrayRemaining = remaining;
-                _fixlenType = subtype;
-                _fixlenTotal = need;
-                _fixlenRemaining = need;
-                _accLen = 0;
-                _accBits = 0;
-                _state = State.FixlenVal;
-                return p - start;
-            }
-            if (need == 4)
-            {
-                visitor.Fp32(id, BitConverter.Int32BitsToSingle(ReadInt32Le(data, p)));
+                Span<int> words = MemoryMarshal.Cast<byte, int>(to);
+                BinaryPrimitives.ReverseEndianness(words, words);
             }
             else
             {
+                Span<long> words = MemoryMarshal.Cast<byte, long>(to);
+                BinaryPrimitives.ReverseEndianness(words, words);
+            }
+        }
+    }
+
+    /// <summary>Hand <paramref name="n"/> whole float elements to the visitor, one call each.</summary>
+    private static void DeliverFloats(byte[] data, int p, int n, int id, ArrayKind kind, IVisitor visitor)
+    {
+        if (kind == ArrayKind.Fp32)
+        {
+            for (; n > 0; n--, p += 4)
+            {
+                visitor.Fp32(id, BitConverter.Int32BitsToSingle(ReadInt32Le(data, p)));
+            }
+        }
+        else
+        {
+            for (; n > 0; n--, p += 8)
+            {
                 visitor.Fp64(id, BitConverter.Int64BitsToDouble(ReadInt64Le(data, p)));
             }
-            p += need;
-            remaining--;
         }
-        return p - start;
     }
 
     /// <summary>
@@ -1028,15 +1166,26 @@ public sealed class IStream
         return 0;
     }
 
-    /// <summary>Read 4 little-endian bytes at <paramref name="p"/> as an <c>int</c> bit pattern.</summary>
+    /// <summary>
+    /// Read 4 little-endian bytes at <paramref name="p"/> as an <c>int</c> bit
+    /// pattern. The caller has checked that they are inside the chunk.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int ReadInt32Le(byte[] d, int p) =>
-        BinaryPrimitives.ReadInt32LittleEndian(d.AsSpan(p, 4));
+    private static int ReadInt32Le(byte[] d, int p)
+    {
+        int v = Unsafe.ReadUnaligned<int>(
+            ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(d), (nint)(uint)p));
+        return BitConverter.IsLittleEndian ? v : BinaryPrimitives.ReverseEndianness(v);
+    }
 
-    /// <summary>Read 8 little-endian bytes at <paramref name="p"/> as a <c>long</c> bit pattern.</summary>
+    /// <summary>The 8-byte twin of <see cref="ReadInt32Le"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static long ReadInt64Le(byte[] d, int p) =>
-        BinaryPrimitives.ReadInt64LittleEndian(d.AsSpan(p, 8));
+    private static long ReadInt64Le(byte[] d, int p)
+    {
+        long v = Unsafe.ReadUnaligned<long>(
+            ref Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(d), (nint)(uint)p));
+        return BitConverter.IsLittleEndian ? v : BinaryPrimitives.ReverseEndianness(v);
+    }
 
     /// <summary>
     /// Feed one byte into the byte-at-a-time state machine, dispatching to the
@@ -1323,6 +1472,7 @@ public sealed class IStream
         {
             _arrayFixlen = false;
             visitor.ArrayBegin(_id, _arrayKind, _arrayCount);
+            _floatDst = _arrayCount == 0 ? null : FloatDestination(visitor, _id, _arrayKind, _arrayCount);
         }
 
         // An empty fixlen array (§4.8) carries its fixlen_word but no payload: the
@@ -1355,7 +1505,19 @@ public sealed class IStream
             return;
         }
 
-        if (_fixlenType == FixlenType.Fp32)
+        if (_inArray && _floatDst != null)
+        {
+            int at = _arrayCount - _arrayRemaining;
+            if (_floatDst is float[] singles)
+            {
+                singles[at] = BitConverter.Int32BitsToSingle((int)(uint)_accBits);
+            }
+            else
+            {
+                ((double[])_floatDst)[at] = BitConverter.Int64BitsToDouble((long)_accBits);
+            }
+        }
+        else if (_fixlenType == FixlenType.Fp32)
         {
             visitor.Fp32(_id, BitConverter.Int32BitsToSingle((int)(uint)_accBits));
         }
@@ -1379,7 +1541,8 @@ public sealed class IStream
                 _accBits = 0;
                 return;
             }
-            _inArray = false;
+            EndFloatArray();
+            return;
         }
         _state = State.Idle;
     }
