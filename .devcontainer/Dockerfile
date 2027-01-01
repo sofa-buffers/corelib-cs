@@ -23,12 +23,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     valgrind \
     && rm -rf /var/lib/apt/lists/*
 
-# .NET 8 runtime alongside the image's .NET 10 SDK. The library and test project
-# multi-target net8.0;net10.0, and the SDK alone cannot *run* the net8.0 test
-# host — without this, `dotnet test` aborts on the net8.0 leg.
+# The image brings the newest .NET. These are the other versions CI tests on; the
+# tests for a version cannot start without its runtime.
 RUN curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh \
     && chmod +x /tmp/dotnet-install.sh \
-    && /tmp/dotnet-install.sh --runtime dotnet --channel 8.0 --install-dir /usr/share/dotnet \
+    && for v in 8.0 9.0 10.0; do \
+         /tmp/dotnet-install.sh --runtime dotnet --channel "$v" --install-dir /usr/share/dotnet || exit 1; \
+       done \
     && rm /tmp/dotnet-install.sh
 
 # Global dotnet tools — best-practice C# toolchain
