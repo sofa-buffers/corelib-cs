@@ -26,7 +26,7 @@ message that calls the primitives here. The wire format is specified in the [Sof
 ### Requirements
 
 - **To use the package:** .NET 8 or later. .NET 8 and 9 use the `net8.0` build; both are out
-  of support, so prefer .NET 10 or later.
+  of support, so prefer .NET 10 or later. CI also runs the tests on the newest .NET.
 - **To build the repository:** the .NET 10 SDK and the .NET 8 runtime.
 
 ### Dependencies
