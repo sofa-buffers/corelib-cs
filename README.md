@@ -376,6 +376,8 @@ Add `-f net8.0` or `-f net10.0` to use one framework only. The tests are in
 `tests/SofaBuffers.Tests/` and include the shared conformance vectors from `assets/`; the run
 prints how many vectors and checks it executed.
 
+CI also runs the tests on a big-endian machine (s390x, emulated).
+
 ## Benchmarks
 
 ```bash
